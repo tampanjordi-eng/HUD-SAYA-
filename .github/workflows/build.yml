@@ -1,0 +1,92 @@
+name: build-hud
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pasang Rust
+        run: rustup toolchain install nightly --component rust-src && rustup default nightly
+      - name: Pasang alat Forge
+        run: cargo install cargo-mhgu-forge
+      - name: Buat proyek dan kompilasi
+        run: |
+          cargo forge new hud
+          cd hud
+          find . -type f -not -path './.git/*'
+          cat Cargo.toml src/*.rs
+          cargo add mhgu-forge --features imgui
+          F=$(ls src/lib.rs src/main.rs 2>/dev/null | head -n1)
+          cat > "$F" <<'EOF'
+          #![no_std]
+          use forge::sys::imgui::*;
+
+          #[forge::entry]
+          fn main() {}
+
+          fn rgb(r: u8, g: u8, b: u8, a: u8) -> u32 {
+              (a as u32) << 24 | (b as u32) << 16 | (g as u32) << 8 | r as u32
+          }
+
+          struct Canvas { dl: *mut ImDrawList, sx: f32, sy: f32 }
+
+          impl Canvas {
+              // Semua koordinat mengikuti desain 1920x1080
+              fn p(&self, x: f32, y: f32) -> ImVec2 {
+                  ImVec2 { x: x * self.sx, y: y * self.sy }
+              }
+              fn quad(&self, v: [(f32, f32); 4], col: u32) {
+                  let pts = v.map(|(x, y)| self.p(x, y));
+                  unsafe { ImDrawList_AddConvexPolyFilled(self.dl, pts.as_ptr(), 4, col) }
+              }
+              // Bar miring: bingkai gelap, lalu isi sesuai persen
+              fn bar(&self, x: f32, y: f32, w: f32, h: f32, pct: f32, col: u32) {
+                  self.quad([(x - 3.0, y - 2.0), (x + w + 2.0, y - 2.0), (x + w + h + 4.0, y + h + 2.0), (x + h - 1.0, y + h + 2.0)], rgb(10, 12, 15, 170));
+                  let f = w * pct;
+                  self.quad([(x, y), (x + f, y), (x + f + h, y + h), (x + h, y + h)], col);
+              }
+              fn fade(&self, x: f32, y: f32, w: f32, h: f32) {
+                  let (a, b) = (rgb(60, 60, 64, 220), rgb(60, 60, 64, 0));
+                  unsafe { ImDrawList_AddRectFilledMultiColor(self.dl, self.p(x, y), self.p(x + w, y + h), a, b, b, a) }
+              }
+              fn text(&self, x: f32, y: f32, size: f32, s: &str) {
+                  let start = s.as_ptr();
+                  unsafe {
+                      ImDrawList_AddText_FontPtr(self.dl, igGetFont(), size * self.sy, self.p(x, y), rgb(255, 255, 255, 255),
+                          start.cast(), start.add(s.len()).cast(), 0.0, core::ptr::null())
+                  }
+              }
+          }
+
+          #[forge::imgui_free_render]
+          fn hud() {
+              let c = unsafe {
+                  let io = &*igGetIO_Nil();
+                  Canvas { dl: igGetForegroundDrawList_Nil(), sx: io.DisplaySize.x / 1920.0, sy: io.DisplaySize.y / 1080.0 }
+              };
+
+              // ANGKA CONTOH (belum membaca data game)
+              c.bar(126.0, 16.0, 247.0, 12.0, 0.8, rgb(0, 170, 200, 255));   // valor
+              c.bar(140.0, 29.0, 1102.0, 12.0, 0.75, rgb(70, 180, 80, 255)); // HP
+
+              c.quad([(150.0, 44.0), (200.0, 44.0), (200.0, 91.0), (196.0, 91.0)], rgb(60, 60, 64, 220));
+              c.fade(200.0, 44.0, 235.0, 47.0); // papan nama
+              c.text(266.0, 55.0, 32.0, "Genichi");
+
+              c.bar(200.0, 92.0, 1044.0, 12.0, 0.6, rgb(250, 190, 0, 255));  // stamina
+              c.bar(165.0, 121.0, 95.0, 15.0, 1.0, rgb(240, 240, 240, 255)); // sharpness
+              c.bar(300.0, 123.0, 138.0, 13.0, 0.5, rgb(240, 90, 90, 255));  // switch axe
+
+              for (i, name) in ["Vasko", "Azeas", "Bokie"].iter().enumerate() {
+                  let y = 252.0 + i as f32 * 56.0;
+                  c.quad([(14.0, y + 23.0), (36.0, y), (36.0, y + 46.0), (14.0, y + 23.0)], rgb(60, 60, 64, 220));
+                  c.fade(36.0, y, 252.0, 46.0);
+                  c.text(97.0, y + 8.0, 28.0, name);
+                  c.bar(95.0, y + 38.0, 182.0, 7.0, 0.85, rgb(70, 180, 80, 255));
+              }
+          }
+          EOF
+          cargo forge build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hud-nro
+          path: hud/**/*.nro
